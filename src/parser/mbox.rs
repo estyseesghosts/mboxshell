@@ -236,6 +236,31 @@ impl MboxParser {
         header_callback: &mut ScannedHeaderCallback<'_>,
         progress_callback: Option<&dyn Fn(u64, u64)>,
     ) -> Result<u64> {
+        self.scan_headers(header_callback, progress_callback, None)
+    }
+
+    /// Like [`parse_headers_scanned`](Self::parse_headers_scanned), but stops with
+    /// [`MboxError::Cancelled`] once `cancel` returns `true`.
+    ///
+    /// The flag is checked before every physical line, so cancellation takes effect even
+    /// in the middle of one very large message, which the callback's return value alone
+    /// cannot interrupt. Messages already passed to `header_callback` stay delivered; the
+    /// message being read when the flag is seen is not.
+    pub fn parse_headers_scanned_cancelable(
+        &self,
+        header_callback: &mut ScannedHeaderCallback<'_>,
+        progress_callback: Option<&dyn Fn(u64, u64)>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<u64> {
+        self.scan_headers(header_callback, progress_callback, Some(cancel))
+    }
+
+    fn scan_headers(
+        &self,
+        header_callback: &mut ScannedHeaderCallback<'_>,
+        progress_callback: Option<&dyn Fn(u64, u64)>,
+        cancel: Option<&dyn Fn() -> bool>,
+    ) -> Result<u64> {
         if self.file_size == 0 {
             return Ok(0);
         }
@@ -263,6 +288,10 @@ impl MboxParser {
         const PROGRESS_INTERVAL: u64 = 4 * 1024 * 1024;
 
         loop {
+            // Before each read, so even a single huge message can be interrupted.
+            if cancel.is_some_and(|flag| flag()) {
+                return Err(MboxError::Cancelled);
+            }
             // Read a line into the reusable buffer (zero-alloc in the common case)
             line_buf.clear();
             // Cap what we RETAIN, never what we consume: `line_len` is the
@@ -1232,5 +1261,197 @@ JVBERi0=\n\
         );
         assert!(headers[0].contains("Subject: First"));
         assert!(headers[1].contains("Subject: Second"));
+    }
+
+    #[test]
+    fn test_cancelable_stops_before_start_when_preset() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut data = Vec::new();
+        data.extend_from_slice(b"From a@b.com Thu Jan 01 00:00:00 2024\nSubject: One\n\nBody\n");
+        data.extend_from_slice(b"From b@c.com Fri Jan 02 00:00:00 2024\nSubject: Two\n\nBody\n");
+        data.extend_from_slice(b"From c@d.com Sat Jan 03 00:00:00 2024\nSubject: Three\n\nBody\n");
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&data).unwrap();
+        file.flush().unwrap();
+
+        let parser = MboxParser::new(file.path()).unwrap();
+        let flag = AtomicBool::new(true);
+        let mut calls = 0usize;
+        let result = parser.parse_headers_scanned_cancelable(
+            &mut |_off, _len, _h, _has| {
+                calls += 1;
+                true
+            },
+            None,
+            &|| flag.load(Ordering::Relaxed),
+        );
+
+        assert!(
+            matches!(&result, Err(MboxError::Cancelled)),
+            "a preset cancel flag must abort, got {result:?}"
+        );
+        assert_eq!(calls, 0, "no header callback may run when cancel is preset");
+    }
+
+    #[test]
+    fn test_cancelable_stops_after_flag_set_in_callback() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut data = Vec::new();
+        data.extend_from_slice(b"From a@b.com Thu Jan 01 00:00:00 2024\nSubject: One\n\nBody\n");
+        data.extend_from_slice(b"From b@c.com Fri Jan 02 00:00:00 2024\nSubject: Two\n\nBody\n");
+        data.extend_from_slice(b"From c@d.com Sat Jan 03 00:00:00 2024\nSubject: Three\n\nBody\n");
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&data).unwrap();
+        file.flush().unwrap();
+
+        let parser = MboxParser::new(file.path()).unwrap();
+        let flag = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let result = parser.parse_headers_scanned_cancelable(
+            &mut |_off, _len, _h, _has| {
+                calls += 1;
+                flag.store(true, Ordering::Relaxed);
+                true
+            },
+            None,
+            &|| flag.load(Ordering::Relaxed),
+        );
+
+        assert!(
+            matches!(&result, Err(MboxError::Cancelled)),
+            "a flag set in the callback must abort on the next line, got {result:?}"
+        );
+        assert_eq!(calls, 1, "exactly the message that set the flag is delivered");
+    }
+
+    #[test]
+    fn test_cancelable_without_cancel_matches_scanned() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Same issue-51 fixture bytes as test_scanned_attachment_flag_per_message.
+        let mut data = Vec::new();
+        data.extend_from_slice(
+            b"From xyz@xyz.com\n\
+ Date: Sun, 1 Mar 2026 10:04:50 -0500 (EST)\n\
+ From: xyz <xyz@xyz.com>\n\
+ Subject: dummy subject\n\
+ Content-Type: multipart/mixed; boundary=\"464285959-821626569-1772377490=:3751081\"\n\
+ --464285959-821626569-1772377490=:3751081\n\
+ Content-Type: text/plain; format=flowed; charset=UTF-8\n\
+ Content-Transfer-Encoding: 8BIT\n\
+ \n\
+ Lorem ipsum.\n\
+ \n\
+ --464285959-821626569-1772377490=:3751081--\n\
+ \n",
+        );
+        data.extend_from_slice(
+            b"From a@b.c Mon Mar  2 10:00:00 2026\n\
+ Content-Type: multipart/mixed; boundary=\"B\"\n\
+ \n\
+ --B\n\
+ Content-Type: text/plain\n\
+ \n\
+ hi\n\
+ --B\n\
+ Content-Type: application/pdf; name=\"a.pdf\"\n\
+ \n\
+ JVBERi0=\n\
+ --B--\n\
+ \n",
+        );
+        data.extend_from_slice(b"From c@d.e Tue Mar  3 10:00:00 2026\nSubject: plain\n\nBody\n");
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&data).unwrap();
+        file.flush().unwrap();
+
+        let parser = MboxParser::new(file.path()).unwrap();
+
+        let mut scanned: Vec<(u64, u64, bool)> = Vec::new();
+        let scanned_count = parser
+            .parse_headers_scanned(
+                &mut |off, len, _h, has| {
+                    scanned.push((off, len, has));
+                    true
+                },
+                None,
+            )
+            .unwrap();
+
+        let flag = AtomicBool::new(false);
+        let mut cancelable: Vec<(u64, u64, bool)> = Vec::new();
+        let cancelable_count = parser
+            .parse_headers_scanned_cancelable(
+                &mut |off, len, _h, has| {
+                    cancelable.push((off, len, has));
+                    true
+                },
+                None,
+                &|| flag.load(Ordering::Relaxed),
+            )
+            .unwrap();
+
+        assert_eq!(
+            scanned_count, cancelable_count,
+            "the cancelable scan must report the same message count"
+        );
+        assert_eq!(
+            scanned, cancelable,
+            "each (offset, length, has_attachment) must match the plain scan"
+        );
+    }
+
+    #[test]
+    fn test_cancelable_interrupts_inside_oversized_message() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // The first message has a single body line longer than MAX_LINE_RETAIN,
+        // as in test_oversized_line_offsets_stay_exact. Progress fires every
+        // 4 MB, so the first progress call happens while the 8 MB line is still
+        // inside message 1; setting the flag there must abort before the next
+        // line, with no header delivered.
+        let big_len = MAX_LINE_RETAIN + 1024;
+        let mut data = Vec::new();
+        data.extend_from_slice(b"From a@b.com Thu Jan 01 00:00:00 2024\n");
+        data.extend_from_slice(b"Subject: First\n\n");
+        data.extend(std::iter::repeat_n(b'x', big_len));
+        data.push(b'\n');
+        data.extend_from_slice(b"From c@d.com Fri Jan 02 00:00:00 2024\nSubject: Second\n\nBody\n");
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&data).unwrap();
+        file.flush().unwrap();
+
+        let parser = MboxParser::new(file.path()).unwrap();
+        let flag = AtomicBool::new(false);
+        let mut header_calls = 0usize;
+        let result = parser.parse_headers_scanned_cancelable(
+            &mut |_off, _len, _h, _has| {
+                header_calls += 1;
+                true
+            },
+            Some(&|_bytes, _total| {
+                flag.store(true, Ordering::Relaxed);
+            }),
+            &|| flag.load(Ordering::Relaxed),
+        );
+
+        assert!(
+            matches!(&result, Err(MboxError::Cancelled)),
+            "an oversized message must be interruptible mid-line, got {result:?}"
+        );
+        assert_eq!(
+            header_calls, 0,
+            "no header may be delivered after the mid-line cancel"
+        );
     }
 }
