@@ -14,4 +14,6 @@ pub mod model;
 pub mod parser;
 pub mod search;
 pub mod store;
+pub mod theme;
+#[cfg(feature = "tui")]
 pub mod tui;

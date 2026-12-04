@@ -78,7 +78,7 @@ getrandom = "0.3"
 memchr = "2"
 
 # CLI
-clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+clap = { version = "4", features = ["derive", "env", "wrap_help"], optional = true }
 
 # Errors
 thiserror = "2"
@@ -86,10 +86,10 @@ anyhow = "1"
 
 # Logging
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"], optional = true }
 
 # Progress
-indicatif = "0.18"
+indicatif = { version = "0.18", optional = true }
 
 # Cross-platform directories
 dirs = "5"
@@ -98,11 +98,11 @@ dirs = "5"
 toml = "0.8"
 
 # Shell completions & manpage
-clap_complete = "4"
-clap_mangen = "0.2"
+clap_complete = { version = "4", optional = true }
+clap_mangen = { version = "0.2", optional = true }
 
 # Logging to file
-tracing-appender = "0.2"
+tracing-appender = { version = "0.2", optional = true }
 
 # Utilities
 humansize = "2"
@@ -124,11 +124,33 @@ base64 = "0.22"
 # `unstable-rendered-line-info` exposes `Paragraph::line_count`, used by the
 # message view to compute wrap-aware scroll offsets (so in-body search `n`/`N`
 # reliably brings a match into view on messages with long, wrapped lines).
-ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
-crossterm = "0.29"
+ratatui = { version = "0.30", features = ["unstable-rendered-line-info"], optional = true }
+crossterm = { version = "0.29", optional = true }
 # SIGTERM/SIGHUP/SIGINT while the TUI owns the terminal (already in the tree
 # through crossterm; only its safe flag API is used)
-signal-hook = "0.3"
+signal-hook = { version = "0.3", optional = true }
+
+# Postreader fork: the library builds without a terminal or CLI. The defaults keep
+# upstream behaviour, so `cargo build` and `cargo install` are unchanged.
+[features]
+default = ["cli", "tui"]
+# The `tui` module and the crates that drive a terminal.
+tui = ["dep:ratatui", "dep:crossterm", "dep:signal-hook", "dep:indicatif"]
+# The `mboxshell` binary's argument parsing, progress bars, completions, man page and
+# file logging.
+cli = [
+    "dep:clap",
+    "dep:clap_complete",
+    "dep:clap_mangen",
+    "dep:indicatif",
+    "dep:tracing-subscriber",
+    "dep:tracing-appender",
+]
+
+[[bin]]
+name = "mboxshell"
+path = "src/main.rs"
+required-features = ["cli", "tui"]
 
 # SHA-256 with the ARMv8 crypto extensions on Apple Silicon and Linux ARM
 # (x86_64 detects SHA-NI by itself). Without this the hash runs in software
@@ -154,6 +176,11 @@ predicates = "3"
 [[bench]]
 name = "parsing"
 harness = false
+
+[[test]]
+name = "google_groups_tests"
+path = "tests/google_groups_tests.rs"
+required-features = ["tui"]
 
 # No `unsafe` in mboxshell itself: a forbid can't be overridden by an inner allow.
 [lints.rust]

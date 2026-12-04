@@ -410,12 +410,14 @@ pub(crate) fn html_too_nested(html: &str) -> bool {
 /// scripts, styles, iframes, objects, embeds, `on*` event handlers and
 /// `javascript:` URLs while keeping safe formatting and links. Remote images
 /// are blocked.
+#[cfg(feature = "tui")]
 pub(crate) fn sanitize_html(html: &str) -> String {
     sanitize_html_with(html, false).0
 }
 
 /// [`sanitize_html`], optionally letting remote images through. Returns the
 /// clean HTML and how many image sources were removed.
+#[cfg(any(feature = "tui", test))]
 pub(crate) fn sanitize_html_with(html: &str, allow_remote_images: bool) -> (String, usize) {
     sanitize_html_inline(html, allow_remote_images, &InlineImages::default())
 }

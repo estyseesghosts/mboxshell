@@ -156,7 +156,7 @@ impl Config {
         }
 
         let d = &mut self.display;
-        if crate::tui::theme::ThemeKind::from_name(&d.theme).is_none() {
+        if crate::theme::ThemeKind::from_name(&d.theme).is_none() {
             warn_invalid("display.theme", &d.theme);
             d.theme = defaults.display.theme;
         }
