@@ -11,7 +11,7 @@ use crate::i18n;
 use crate::index::builder;
 use crate::model::mail::{MailBody, MailEntry};
 use crate::store::reader::MboxStore;
-use crate::tui::threading;
+use crate::threading;
 
 /// Shared progress counters for an in-flight background search.
 #[derive(Default)]

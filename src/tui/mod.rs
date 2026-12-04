@@ -4,7 +4,7 @@ pub mod app;
 pub mod event;
 pub mod text;
 pub mod theme;
-pub mod threading;
+pub use crate::threading;
 pub mod ui;
 pub mod widgets;
 
